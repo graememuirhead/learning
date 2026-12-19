@@ -1,0 +1,46 @@
+name: Count Wallet Users
+on:
+  workflow_dispatch:
+jobs:
+  count:
+    name: Count members with Apple Wallet pass
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Azure login
+        run: |
+          az login --service-principal \
+            --username ${{ secrets.AZURE_CLIENT_ID }} \
+            --password ${{ secrets.AZURE_CLIENT_SECRET }} \
+            --tenant ${{ secrets.AZURE_TENANT_ID }}
+          az account set --subscription ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Get storage connection string
+        run: |
+          CONN=$(az storage account show-connection-string \
+            --name ryetriprodst \
+            --resource-group ryetri-prod-rg \
+            --query connectionString -o tsv)
+          echo "STORAGE_CONNECTION_STRING=$CONN" >> $GITHUB_ENV
+      - name: Count wallet users
+        env:
+          STORAGE_CONNECTION_STRING: ${{ env.STORAGE_CONNECTION_STRING }}
+        run: |
+          pip install azure-data-tables -q
+          python3 << 'EOF'
+          import os
+          from azure.data.tables import TableServiceClient
+
+          conn = os.environ["STORAGE_CONNECTION_STRING"]
+          svc = TableServiceClient.from_connection_string(conn)
+          client = svc.get_table_client("IssuedPasses")
+
+          rows = [e for e in client.list_entities() if not e.get("Voided", False)]
+          in_wallet = [r for r in rows if int(r.get("DeviceCount", 0)) > 0]
+
+          print(f"Active passes:      {len(rows)}")
+          print(f"In Apple Wallet:    {len(in_wallet)}")
+          print()
+          for r in sorted(in_wallet, key=lambda x: x.get("MemberName", x.get("Name", ""))):
+              name = r.get("MemberName") or r.get("Name", "?")
+              print(f"  {name}")
+          EOF
